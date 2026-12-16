@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# このツールの実行結果（社内のファイル名や Box の URL を含む）
+/output/
+box_env_check.txt
