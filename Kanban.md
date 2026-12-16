@@ -2,7 +2,9 @@
 
 最終更新: 2026-12-17
 
-- 仕様書: [docs/box-drive-inventory-spec.md](docs/box-drive-inventory-spec.md)（現在 v0.4・ドラフト）
+- 仕様書: [docs/box-drive-inventory-spec.md](docs/box-drive-inventory-spec.md)（v0.5）
+- 設計: [docs/design.md](docs/design.md)
+- テスト方針: [docs/test-plan.md](docs/test-plan.md)
 - 調査レポート: [docs/box-drive-research.md](docs/box-drive-research.md)
 - リポジトリ: https://github.com/tarikihonganzi/20261217_BoxUtil
 
@@ -12,7 +14,7 @@
 - 着手したら「進行中」へ、終わったら日付を付けて「完了」へ移す。
 - 不明点や判断が必要なことが出たら、「確認待ち」に足して、その都度ユーザーに確認する。
 - ID（`K-xx`）は振り直さない。括弧内は仕様書の対応箇所。
-- ファイルの置き場所は、仕様書 §12「フォルダ構成」に従う（文書は `docs/`、コードは `src/`、テストは `tests/`、補助スクリプトは `scripts/`）。
+- ファイルの置き場所は、仕様書 §12「フォルダ構成」に従う（文書は `docs/`、コードは `src/`、テストは `tests/`）。
 
 ---
 
@@ -20,37 +22,34 @@
 
 | ID | 内容 | これが決まらないと止まる作業 |
 |---|---|---|
-| K-01 | 仕様書 v0.4 の承認（実装を始めてよいか） | 実装全体（K-10〜） |
 | K-02 | 対象フォルダ、おおよそのファイル数、直下 15,000 件超のフォルダの有無（Q2） | 実機での走査（K-32） |
 | K-03 | 実行 PC の OS は Windows か（Q5） | 実機での確認（K-30〜） |
-| K-04 | 実行 PC で付録 A のコマンドを実行し、結果を共有する: Box Drive のバージョンと新旧方式、`sync.db` の有無、Python のバージョン（Q6） | DB 補完（K-17）、状態判定（K-18） |
+| K-04 | 実行 PC で `python src/box_inventory --check-env` を実行し、結果を共有する: Box Drive のバージョンと新旧方式、`sync.db` の有無、Python のバージョン（Q6） | 実機での DB 補完（K-34） |
 | K-05 | 実行 PC で `sync.db` を読んでよいか。社内ポリシー、セキュリティ製品との兼ね合い（Q3） | 実機での DB 補完（K-34） |
-| K-06 | 差分の運用: 前回の `inventory.csv` の保管場所と、実行頻度（Q11） | `--baseline latest` の挙動（K-16） |
-| K-07 | **仕様の矛盾**: FR-08 はオンライン状態を DB から判定するとしているが、その情報は `streemsfs.db` にあり、§8.2 ではこの DB を v1 では扱わない。「v1 では DB からの状態判定をやめる」か「`streemsfs.db` も読む」かを決める | 状態判定（K-18） |
+| K-06 | 差分の運用: 前回の `inventory.csv` の保管場所と、実行頻度（Q11） | なし（既定の `output/` で動く。運用に合わせて調整する） |
 
 ## 🚧 進行中
 
-なし
+- [ ] K-10 プロジェクトの雛形（`src/box_inventory/`、`tests/`、`.gitignore`）（§12）
+- [ ] K-11 引数解析、設定、終了コード（§9）
+- [ ] K-13 走査と `inventory.csv` の出力（FR-02〜07, FR-11, FR-13, FR-14, §7.2, §7.4）
+- [ ] K-20 テスト: 走査・CSV・読み取り専用の保証（T-01, T-04, T-05）
 
 ## 📋 ToDo
 
-### 実装（K-01 の承認後）
+### 実装
 
-- [ ] K-10 プロジェクトの雛形（`run.py`、`src/box_inventory/`、`tests/`、`scripts/check_env.ps1`。`output/` と `box_env_check.txt` を `.gitignore` に追加）（§12）
-- [ ] K-11 引数解析、設定、終了コード（§9）
 - [ ] K-12 環境チェック `--check-env`（FR-01, FR-16）
-- [ ] K-13 走査と `inventory.csv` の出力（FR-02〜07, FR-11, FR-13, FR-14, §7.2, §7.4）
 - [ ] K-14 フォルダ集計 `folders_summary.csv` と `run_summary.json`（FR-10, FR-15）
 - [ ] K-15 中断・再開 `--resume`（FR-12）
 - [ ] K-16 差分 `changes.csv`、`--baseline`、`--diff`（FR-17〜21, §7.6）
 - [ ] K-17 DB 補完 `--use-box-db`: URL、ID、SHA1（FR-09, §8）
-- [ ] K-18 オンライン状態の判定 `--use-attrs` ほか（FR-08）※ K-07 の決定後
+- [ ] K-18 オンライン状態の判定 `--use-attrs`（FR-08）
 - [ ] K-19 README: 使い方、Excel での取り込み手順（R-8）
 
 ### テスト（開発 PC、Box Drive なし）
 
-- [ ] K-20 走査・CSV・読み取り専用の保証（T-01, T-04, T-05）
-- [ ] K-21 DB 補完: モック DB、ロック時（T-02, T-03）
+- [ ] K-21 DB 補完: 本物の SQLite ファイルで、WAL、ロック時、スキーマ違い（T-02, T-03）
 - [ ] K-22 中断・再開（T-06）
 - [ ] K-23 差分: 判定、範囲、前回データの検証（T-08〜T-10）
 - [ ] K-24 性能・メモリ（T-07, T-11）
@@ -74,3 +73,6 @@
 - [x] 2026-12-15 仕様書 v0.3: 差分出力（CREATE / UPDATE / DELETE）を追加
 - [x] 2026-12-17 Kanban.md 作成、GitHub リポジトリと連携
 - [x] 2026-12-17 フォルダ構成を決定し、文書を `docs/` へ移動（仕様書 v0.4）
+- [x] 2026-12-17 K-01 実装開始の承認
+- [x] 2026-12-17 K-07 決定: v1 では DB からのオンライン状態判定をしない（D-13）
+- [x] 2026-12-17 K-25 設計書とテスト方針の作成、仕様書 v0.5
