@@ -37,6 +37,12 @@ CHECKPOINT_EVERY_DIRS = 50
 CHECKPOINT_EVERY_SEC = 30
 PROGRESS_EVERY_SEC = 30
 
+# ---- 読み込み途中のフォルダへの備え
+# Box Drive は、フォルダの中身を取得している間も列挙に答える（0 件や一部だけを返す）。
+# そこで走査を繰り返し、2 回続けて同じ中身になった回を採用する。秒数は実機で調整する。
+DEFAULT_SETTLE_SEC = 30  # 読み直す前に待つ秒数
+DEFAULT_MAX_PASSES = 10  # 1 回の起動で走査する回数の上限
+
 # ---- 警告のしきい値
 LARGE_DIR_THRESHOLD = 15000
 PATH_TOO_LONG_CHARS = 260

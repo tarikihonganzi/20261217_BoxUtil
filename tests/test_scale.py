@@ -69,5 +69,6 @@ class DiffScaleTest(TempDirTest):
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
         counts = result.counts()
-        self.assertEqual((counts["CREATE"], counts["UPDATE"], counts["DELETE"]), (1000, 0, 1000))
+        self.assertEqual((counts["CREATE"], counts["UPDATE"], counts["DELETE"]), (1000, 0, 0))
+        self.assertEqual(counts["candidates"], 1000)
         report("20 万行どうしの差分（tracemalloc 有効）", seconds, peak)

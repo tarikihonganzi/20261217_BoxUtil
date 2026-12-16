@@ -13,9 +13,10 @@ import threading
 import time
 from dataclasses import asdict
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import __version__, boxdb, config, csvio, differ, env_check, scanner, summary, winfs
+from . import (__version__, boxdb, config, csvio, differ, env_check, scanner, settle, summary,
+               winfs)
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -23,10 +24,10 @@ EXIT_NO_ROOT = 2
 EXIT_WITH_ERRORS = 3
 EXIT_INTERRUPTED = 4
 EXIT_UNEXPECTED = 5
+EXIT_UNSETTLED = 6
 
 STATE_FILE = "state.json"
-STATE_FORMAT = 1
-PARTIAL_SUFFIX = ".partial"
+STATE_FORMAT = 2
 
 log = logging.getLogger("box_inventory")
 
@@ -35,6 +36,14 @@ class CliError(Exception):
     def __init__(self, message: str, exit_code: int = EXIT_USAGE):
         super().__init__(message)
         self.exit_code = exit_code
+
+
+class _Unsettled(Exception):
+    """読み直しても、フォルダの中身が落ち着かなかった。"""
+
+    def __init__(self, folders: List[str]):
+        super().__init__()
+        self.folders = folders
 
 
 class _Parser(argparse.ArgumentParser):
@@ -54,6 +63,13 @@ def _positive(text: str) -> int:
     value = int(text)
     if value < 1:
         raise argparse.ArgumentTypeError("1 以上を指定してください")
+    return value
+
+
+def _at_least_two(text: str) -> int:
+    value = int(text)
+    if value < 2:
+        raise argparse.ArgumentTypeError("2 以上を指定してください（読み直して比べるため）")
     return value
 
 
@@ -93,6 +109,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--slow-dir-sec", metavar="N", type=_non_negative,
                    default=config.DEFAULT_SLOW_DIR_SEC,
                    help="列挙にこの秒数以上かかったら知らせる。0 で無効（既定: %(default)s）")
+    p.add_argument("--settle-sec", metavar="N", type=_non_negative,
+                   default=config.DEFAULT_SETTLE_SEC,
+                   help="読み込み途中のフォルダを拾うため、読み直す前に待つ秒数（既定: %(default)s）")
+    p.add_argument("--max-passes", metavar="N", type=_at_least_two,
+                   default=config.DEFAULT_MAX_PASSES,
+                   help="中身が落ち着くまでに走査する回数の上限（既定: %(default)s）")
     p.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return p
 
@@ -193,17 +215,21 @@ def _diff_only(args: argparse.Namespace) -> int:
     for path in (prev_path, curr_path):
         if not os.path.isfile(path):
             raise CliError("ファイルがありません: %s" % path)
-    prev, curr = differ.load(prev_path), differ.load(curr_path)
+    prev, curr = differ.load_baseline(prev_path), differ.load(curr_path)
     result = differ.compare(prev, curr, winfs.format_timestamp(time.time()))
 
     out_dir = os.path.abspath(args.out_dir) if args.out_dir else _new_output_dir("_diff")
     if curr.meta and _is_inside(out_dir, curr.meta.root):
         raise CliError("出力先は、Box フォルダの外にしてください: %s" % out_dir)
     target = os.path.join(out_dir, "changes.csv")
-    if os.path.exists(target):
-        raise CliError("すでに changes.csv があります。別の --out-dir を指定してください: %s" % out_dir)
+    missing = os.path.join(out_dir, differ.MISSING_FILE)
+    for existing in (target, missing):
+        if os.path.exists(existing):
+            raise CliError("すでに %s があります。別の --out-dir を指定してください: %s"
+                           % (os.path.basename(existing), out_dir))
     os.makedirs(out_dir, exist_ok=True)
     differ.write_changes(target, result, csv_safe=not args.no_csv_safe)
+    differ.write_missing(missing, result, csv_safe=not args.no_csv_safe)
     for warning in result.warnings:
         log.warning("注意: %s", warning)
     _print_diff_counts(result.counts())
@@ -214,6 +240,9 @@ def _diff_only(args: argparse.Namespace) -> int:
 def _print_diff_counts(counts: Dict[str, int]) -> None:
     log.info("差分: CREATE %d / UPDATE %d / DELETE %d", counts["CREATE"], counts["UPDATE"],
              counts["DELETE"])
+    if counts["candidates"]:
+        log.info("削除候補 %d 件（今回見つからなかったもの。次の実行でも見つからなければ DELETE に"
+                 "します。内容は missing.csv）", counts["candidates"])
     if counts["pending"]:
         log.warning("判定保留 %d 件（読めなかったフォルダの配下など。CREATE / DELETE には含めていません）",
                     counts["pending"])
@@ -229,13 +258,15 @@ def _resolve_baseline(value: Optional[str], out_dir: str, opts: scanner.ScanOpti
     if value == "latest":
         scope = differ.Scope(opts.subpaths, opts.excludes, opts.max_depth)
         found = differ.find_latest(os.path.dirname(out_dir), opts.root, scope)
-        if not found:
+        if found:
+            log.info("比べる相手（前回の結果）: %s", found)
+        else:
             log.info("同じ条件の前回の結果が無いため、今回は差分を作りません")
         return found
     path = os.path.abspath(value)
     if not os.path.isfile(path):
         raise CliError("--baseline のファイルがありません: %s" % value)
-    differ.load(path)  # 長い走査の後で気づくことにならないよう、先に読めるか確かめる
+    differ.load_baseline(path)  # 長い走査の後で気づくことにならないよう、先に読めるか確かめる
     return path
 
 
@@ -271,6 +302,10 @@ def _scan(args: argparse.Namespace) -> int:
         "started_at": datetime.now().isoformat(timespec="microseconds"),
         "utc_offset_minutes": time.localtime().tm_gmtoff // 60,
         "baseline": baseline,
+        "chain": bool(args.baseline),
+        "settle": {"wait_sec": args.settle_sec, "max_passes": args.max_passes},
+        "pass": 1,  # 何回目の走査の途中か
+        "checkpoint": None,  # その回の再開位置。None は、まだ始めていない
         "box_db": {
             "enabled": args.use_box_db,
             "data_dir": os.path.abspath(args.box_data_dir or boxdb.default_data_dir()),
@@ -334,50 +369,122 @@ def _log_resume_hint(out_dir: str) -> None:
     log.warning('中断しました。続きから実行するには: python src/box_inventory --resume "%s"', out_dir)
 
 
-def _run_pipeline(out_dir: str, opts: scanner.ScanOptions, state: Dict[str, Any], resumed: bool,
-                  should_stop: Callable[[], bool]) -> int:
+def _log_unsettled(out_dir: str, folders: List[str]) -> None:
+    log.warning("フォルダの中身が、読み直しても落ち着きませんでした。")
+    log.warning("Box Drive の読み込みが続いているか、ファイルの追加や削除が続いています。")
+    log.warning("途中の状態で比べると結果を間違えるので、一覧も差分も作っていません。")
+    for folder in folders[:5]:
+        log.warning("  まだ変わっているフォルダ: %s", folder or "(Box フォルダの直下)")
+    if len(folders) > 5:
+        log.warning("  ほか %d 個", len(folders) - 5)
+    log.warning('時間をおいてから、続きを実行してください: python src/box_inventory --resume "%s"',
+                out_dir)
+
+
+def _wait(seconds: int, should_stop: Callable[[], bool]) -> bool:
+    """seconds 秒待つ。待っている間に中断を頼まれたら False。"""
+    deadline = time.monotonic() + seconds
+    while True:
+        if should_stop():
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(0.2, remaining))
+
+
+def _scan_until_settled(
+    out_dir: str, opts: scanner.ScanOptions, state: Dict[str, Any], should_stop: Callable[[], bool],
+) -> Optional[Tuple[str, List[Tuple[str, float]]]]:
+    """2 回続けて同じ中身になるまで、走査を繰り返す。
+
+    返すのは (採用する回の CSV, 列挙が遅かったフォルダ)。中断したときは None。
+    上限まで走査しても落ち着かなければ _Unsettled。
+    """
     state_path = os.path.join(out_dir, STATE_FILE)
-    inventory = os.path.join(out_dir, differ.INVENTORY_FILE)
-    partial = inventory + PARTIAL_SUFFIX
-    clock = time.monotonic()
 
     def save_checkpoint(checkpoint: scanner.Checkpoint) -> None:
         state["checkpoint"] = asdict(checkpoint)
         _write_json(state_path, state)
+
+    slowest: Dict[str, float] = {}
+    passes_now = 0  # この起動で走査し終えた回数
+    while True:
+        number = state["pass"]
+        path = settle.pass_path(out_dir, number)
+        scan = scanner.Scanner(opts, path, save_checkpoint, should_stop)
+        if state["checkpoint"] is None:
+            if number > 1:
+                wait_sec = state["settle"]["wait_sec"]
+                log.info("読み込み途中のフォルダがないか、%d 秒待ってから読み直します", wait_sec)
+                if not _wait(wait_sec, should_stop):
+                    return None
+            checkpoint = scan.start()
+            save_checkpoint(checkpoint)
+        else:
+            checkpoint = scanner.Checkpoint(**state["checkpoint"])
+
+        if not scan.run(checkpoint):
+            return None
+        for folder, seconds in scan.slowest_dirs:
+            slowest[folder] = max(seconds, slowest.get(folder, 0.0))
+        passes_now += 1
+
+        listing = settle.read_listing(path, opts.csv_safe)
+        log.info("%d 回目の走査: %d 件", number, len(listing))
+        changed: List[str] = []
+        if number > 1:
+            previous = settle.read_listing(settle.pass_path(out_dir, number - 1), opts.csv_safe)
+            changed = settle.changed_folders(previous, listing)
+            if not changed:
+                log.info("前の回と同じ中身だったので、読み込みは終わっているとみなします")
+                ranked = sorted(slowest.items(), key=lambda item: item[1], reverse=True)
+                return path, ranked[:10]
+            log.info("前の回から、%d 個のフォルダで中身が変わりました", len(changed))
+
+        # 次の回へ進んだことを先に記録してから、要らなくなった回のファイルを消す
+        state["pass"] = number + 1
+        state["checkpoint"] = None
+        _write_json(state_path, state)
+        if number > 1:
+            os.remove(settle.pass_path(out_dir, number - 1))
+        if passes_now >= state["settle"]["max_passes"]:
+            raise _Unsettled(changed)
+
+
+def _run_pipeline(out_dir: str, opts: scanner.ScanOptions, state: Dict[str, Any], resumed: bool,
+                  should_stop: Callable[[], bool]) -> int:
+    state_path = os.path.join(out_dir, STATE_FILE)
+    inventory = os.path.join(out_dir, differ.INVENTORY_FILE)
+    clock = time.monotonic()
 
     log.info("Box フォルダ: %s", opts.root)
     for sub in opts.subpaths:
         log.info("走査するフォルダ: %s", sub)
     log.info("出力先: %s", out_dir)
 
-    slowest: List[Any] = []
+    slowest: List[Tuple[str, float]] = []
     # inventory.csv は、走査と補完が終わった時点で一度に現れる。
     # 再開時にすでに在れば、残っているのは集計から先だけ。
-    if resumed and os.path.exists(inventory):
-        if os.path.exists(partial):
-            os.remove(partial)
-    else:
-        scan = scanner.Scanner(opts, partial, save_checkpoint, should_stop)
-        if resumed:
-            checkpoint = scanner.Checkpoint(**state["checkpoint"])
-        else:
-            checkpoint = scan.start()
-            save_checkpoint(checkpoint)
+    if not (resumed and os.path.exists(inventory)):
         try:
-            completed = scan.run(checkpoint)
+            scanned = _scan_until_settled(out_dir, opts, state, should_stop)
         except scanner.RootUnreadable as exc:
             raise CliError("Box フォルダの中身を読めませんでした（Box Drive は起動していますか？）: %s" % exc,
                            EXIT_NO_ROOT)
-        if not completed:
+        except _Unsettled as exc:
+            _log_unsettled(out_dir, exc.folders)
+            return EXIT_UNSETTLED
+        if scanned is None:
             _log_resume_hint(out_dir)
             return EXIT_INTERRUPTED
-        slowest = scan.slowest_dirs
+        settled, slowest = scanned
 
         enriched = False
         if state["box_db"]["enabled"]:
             log.info("sync.db から URL などを補完しています")
             try:
-                matches = boxdb.enrich(partial, inventory, state["box_db"]["data_dir"],
+                matches = boxdb.enrich(settled, inventory, state["box_db"]["data_dir"],
                                        state["box_db"]["base_url"], opts.csv_safe)
             except boxdb.BoxDbUnavailable as exc:
                 log.warning("注意: DB 補完を行わずに続けます: %s", exc)
@@ -385,10 +492,9 @@ def _run_pipeline(out_dir: str, opts: scanner.ScanOptions, state: Dict[str, Any]
             else:
                 state["box_db"]["result"] = {"status": "ok", "counts": matches}
                 enriched = True
-        if enriched:
-            os.remove(partial)
-        else:
-            os.replace(partial, inventory)
+        if not enriched:
+            os.replace(settled, inventory)
+    settle.remove_pass_files(out_dir)
 
     counts = summary.summarize(inventory, os.path.join(out_dir, "folders_summary.csv"),
                                opts.csv_safe, include_root=not opts.subpaths)
@@ -402,6 +508,8 @@ def _run_pipeline(out_dir: str, opts: scanner.ScanOptions, state: Dict[str, Any]
         "started_at": state["started_at"],
         "finished_at": datetime.now().isoformat(timespec="microseconds"),
         "last_session_seconds": round(time.monotonic() - clock, 1),
+        "passes": state["pass"],
+        "chain": state["chain"],
         "scan": {
             "root": opts.root,
             "subpaths": list(opts.subpaths),
@@ -422,9 +530,10 @@ def _run_pipeline(out_dir: str, opts: scanner.ScanOptions, state: Dict[str, Any]
 
     if state["baseline"]:
         meta = differ.Meta.from_summary(run_summary)
-        result = differ.compare(differ.load(state["baseline"]), differ.load(inventory, meta),
+        result = differ.compare(differ.load_baseline(state["baseline"]), differ.load(inventory, meta),
                                 winfs.format_timestamp(time.time()))
         differ.write_changes(os.path.join(out_dir, "changes.csv"), result, opts.csv_safe)
+        differ.write_missing(os.path.join(out_dir, differ.MISSING_FILE), result, opts.csv_safe)
         for warning in result.warnings:
             log.warning("注意: %s", warning)
         run_summary["diff"] = dict(result.counts(), baseline=state["baseline"])

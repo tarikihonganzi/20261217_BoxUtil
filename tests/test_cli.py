@@ -19,7 +19,7 @@ class CliTest(TempDirTest):
 
     def scan_to(self, name, *args):
         out = os.path.join(self.runs, name)
-        result = run_cli("--root", self.root, "--out-dir", out, *args)
+        result = run_cli("--root", self.root, "--out-dir", out, "--settle-sec", "0", *args)
         return result, out
 
     def summary_of(self, out):
@@ -48,7 +48,7 @@ class ScanCommandTest(CliTest):
         self.assertEqual(self.summary_of(out)["counts"]["excluded"], 1)
 
     def test_default_output_directory_is_under_the_working_directory(self):
-        result = run_cli("--root", self.root, cwd=self.tmp)
+        result = run_cli("--root", self.root, "--settle-sec", "0", cwd=self.tmp)
         self.assertEqual(result.returncode, 0, result.stderr)
         runs = os.listdir(os.path.join(self.tmp, "output"))
         self.assertEqual(len(runs), 1)
@@ -84,7 +84,8 @@ class RefusalTest(CliTest):
         self.assertIn("空ではありません", result.stderr)
 
     def test_usage_errors_exit_with_1(self):
-        for args in (["--no-such-option"], ["--max-depth", "0"], ["--subpath", "../x", "--root", "."]):
+        for args in (["--no-such-option"], ["--max-depth", "0"], ["--max-passes", "1"],
+                     ["--subpath", "../x", "--root", "."]):
             with self.subTest(args=args):
                 self.assertEqual(run_cli(*args, cwd=self.tmp).returncode, 1)
 
@@ -112,7 +113,12 @@ class DiffCommandTest(CliTest):
         rows = csvio.read_rows(os.path.join(out, "changes.csv"), schema.CHANGES_COLUMNS)
         return {(r["change_type"], r["relative_path"]) for r in rows}
 
-    EXPECTED = {("DELETE", "old.txt"), ("CREATE", "新規.txt"), ("UPDATE", "営業部/memo.txt")}
+    # 消えた old.txt は、最初の実行では削除候補。DELETE になるのは次の実行
+    EXPECTED = {("CREATE", "新規.txt"), ("UPDATE", "営業部/memo.txt")}
+
+    def missing_in(self, out):
+        rows = csvio.read_rows(os.path.join(out, "missing.csv"), schema.MISSING_COLUMNS)
+        return {r["relative_path"]: r["missing_state"] for r in rows}
 
     def test_first_run_with_latest_has_nothing_to_compare(self):
         result, out = self.scan_to("r1", "--baseline", "latest")
@@ -126,7 +132,19 @@ class DiffCommandTest(CliTest):
         result, out = self.scan_to("r2", "--baseline", "latest")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.changes_in(out), self.EXPECTED)
+        self.assertEqual(self.missing_in(out), {"old.txt": "削除候補"})
         self.assertEqual(self.summary_of(out)["diff"]["UPDATE"], 1)
+        self.assertEqual(self.summary_of(out)["diff"]["candidates"], 1)
+        self.assertIn("削除候補 1 件", result.stderr)
+
+    def test_third_run_with_latest_reports_the_delete(self):
+        self.scan_to("r1", "--baseline", "latest")
+        self.change_the_tree()
+        self.scan_to("r2", "--baseline", "latest")
+        result, out = self.scan_to("r3", "--baseline", "latest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.changes_in(out), {("DELETE", "old.txt")})
+        self.assertEqual(self.missing_in(out), {})
 
     def test_no_changes_produces_a_header_only_file(self):
         self.scan_to("r1")
@@ -149,6 +167,18 @@ class DiffCommandTest(CliTest):
                          os.path.join(second, "inventory.csv"), "--out-dir", out)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.changes_in(out), self.EXPECTED)
+        self.assertEqual(self.missing_in(out), {"old.txt": "削除候補"})
+
+    def test_diff_mode_reads_the_candidates_of_the_previous_run(self):
+        self.scan_to("r1", "--baseline", "latest")
+        self.change_the_tree()
+        _, second = self.scan_to("r2", "--baseline", "latest")
+        _, third = self.scan_to("r3")
+        out = os.path.join(self.tmp, "diff-out")
+        result = run_cli("--diff", os.path.join(second, "inventory.csv"),
+                         os.path.join(third, "inventory.csv"), "--out-dir", out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.changes_in(out), {("DELETE", "old.txt")})
 
     def test_emptied_box_folder_reports_no_deletes(self):
         _, first = self.scan_to("r1")

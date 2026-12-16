@@ -1,4 +1,9 @@
-"""2 つの inventory.csv を比べて、CREATE / UPDATE / DELETE を求める。"""
+"""2 つの inventory.csv を比べて、CREATE / UPDATE / DELETE を求める。
+
+「今回見えなかった」は「消えた」とは限らない（Box Drive は読み込み途中のことがある）。
+そこで、見えなかったものは missing.csv に書いて次の実行へ渡し、次の実行でも同じフォルダの中に
+無かったときに、はじめて DELETE にする。
+"""
 
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ from . import csvio, scanner, schema
 
 RUN_SUMMARY_FILE = "run_summary.json"
 INVENTORY_FILE = "inventory.csv"
+MISSING_FILE = "missing.csv"
 
 _TIME_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 _REQUIRED = ("item_type", "relative_path", "modified_at", "size_bytes")
@@ -71,11 +77,20 @@ class Item(NamedTuple):
     status: str
 
 
+class Missing(NamedTuple):
+    """前回までにあって、その実行では見つからなかったもの。"""
+
+    item: Item  # 最後に見えたときの値
+    state: str  # schema.MISSING_CANDIDATE / schema.MISSING_UNCHECKED
+    missing_in: str  # 削除候補のとき、「この中に無かった」フォルダ。Box フォルダの直下は空
+
+
 @dataclass
 class Inventory:
     items: Dict[str, Item]  # path_key -> Item
     meta: Optional[Meta]
     duplicates: int = 0
+    missing: Dict[str, Missing] = field(default_factory=dict)  # path_key -> Missing
 
 
 @dataclass
@@ -85,13 +100,15 @@ class DiffResult:
     out_of_scope: int = 0  # 比較対象外
     uncomparable: int = 0  # 比較不可
     warnings: List[str] = field(default_factory=list)
+    missing: Dict[str, Missing] = field(default_factory=dict)  # 次の実行へ渡すもの
 
     def counts(self) -> Dict[str, int]:
         result = {schema.CREATE: 0, schema.UPDATE: 0, schema.DELETE: 0}
         for change in self.changes:
             result[change["change_type"]] += 1
-        result.update(pending=self.pending, out_of_scope=self.out_of_scope,
-                      uncomparable=self.uncomparable)
+        candidates = sum(1 for m in self.missing.values() if m.state == schema.MISSING_CANDIDATE)
+        result.update(candidates=candidates, pending=self.pending,
+                      out_of_scope=self.out_of_scope, uncomparable=self.uncomparable)
         return result
 
 
@@ -123,24 +140,45 @@ def load(inventory_path: str, meta: Optional[Meta] = None) -> Inventory:
     duplicates = 0
     rows = csvio.read_rows(inventory_path, schema.INVENTORY_COLUMNS, csv_safe, _REQUIRED)
     for row in rows:
-        modified = row["modified_at"]
-        if modified and not _TIME_PATTERN.fullmatch(modified):
-            raise csvio.CsvFormatError(
-                "更新日時が YYYY-MM-DD HH:MM:SS の形ではありません（%s）。\n"
-                "Excel で開いて上書き保存した CSV は、比較に使えません: %s"
-                % (modified, inventory_path)
-            )
-        if row["item_type"] not in (schema.FILE, schema.FOLDER):
-            raise csvio.CsvFormatError("種別の値が不正です（%s）: %s" % (row["item_type"], inventory_path))
-        key = path_key(row["relative_path"])
+        item = _to_item(row, inventory_path)
+        key = path_key(item.path)
         if key in items:
             duplicates += 1
             continue
-        items[key] = Item(
-            row["relative_path"], row["item_type"], modified, row["size_bytes"],
-            row["box_url"], row["scanned_at"], row["scan_status"],
-        )
+        items[key] = item
     return Inventory(items, meta, duplicates)
+
+
+def load_baseline(inventory_path: str, meta: Optional[Meta] = None) -> Inventory:
+    """前回として使う一覧。その実行が残した missing.csv があれば、一緒に読む。"""
+    inventory = load(inventory_path, meta)
+    path = os.path.join(os.path.dirname(os.path.abspath(inventory_path)), MISSING_FILE)
+    if not os.path.isfile(path):
+        return inventory
+    csv_safe = inventory.meta.csv_safe if inventory.meta else True
+    required = _REQUIRED + ("missing_state", "missing_in")
+    for row in csvio.read_rows(path, schema.MISSING_COLUMNS, csv_safe, required):
+        item = _to_item(row, path)
+        state = row["missing_state"]
+        if state not in (schema.MISSING_CANDIDATE, schema.MISSING_UNCHECKED):
+            raise csvio.CsvFormatError("状態の値が不正です（%s）: %s" % (state, path))
+        inventory.missing[path_key(item.path)] = Missing(item, state, row["missing_in"])
+    return inventory
+
+
+def _to_item(row: Dict[str, str], source: str) -> Item:
+    modified = row["modified_at"]
+    if modified and not _TIME_PATTERN.fullmatch(modified):
+        raise csvio.CsvFormatError(
+            "更新日時が YYYY-MM-DD HH:MM:SS の形ではありません（%s）。\n"
+            "Excel で開いて上書き保存した CSV は、比較に使えません: %s" % (modified, source)
+        )
+    if row["item_type"] not in (schema.FILE, schema.FOLDER):
+        raise csvio.CsvFormatError("種別の値が不正です（%s）: %s" % (row["item_type"], source))
+    return Item(
+        row["relative_path"], row["item_type"], modified, row["size_bytes"],
+        row["box_url"], row["scanned_at"], row["scan_status"],
+    )
 
 
 def _empty_roots(inventory: Inventory, scope: Scope) -> List[str]:
@@ -152,18 +190,22 @@ def _empty_roots(inventory: Inventory, scope: Scope) -> List[str]:
     return empty
 
 
-def _absence_is_certain(key: str, other: Inventory, empty_roots: Iterable[str]) -> bool:
-    """other に key が無いことを、「そこには無かった」と言い切れるか。"""
+def _absent_from(key: str, other: Inventory, empty_roots: Iterable[str]) -> Optional[str]:
+    """other に key が無いとき、「この中に無かった」と言えるフォルダのキーを返す。
+
+    Box フォルダの直下は空文字列。フォルダを読めていないなどで、無いと言えなければ None。
+    """
     for root in empty_roots:
         if key != root and _is_same_or_under(key, root):
-            return False
+            return None
     parent = key.rpartition("/")[0]
     while parent:
         item = other.items.get(parent)
         if item is not None:
-            return item.item_type == schema.FILE or item.status == schema.OK
+            readable = item.item_type == schema.FILE or item.status == schema.OK
+            return parent if readable else None
         parent = parent.rpartition("/")[0]
-    return True
+    return ""
 
 
 def _same_time(a: str, b: str, a_offset: Optional[int], b_offset: Optional[int]) -> bool:
@@ -225,18 +267,34 @@ def compare(prev: Inventory, curr: Inventory, now: str) -> DiffResult:
                 % (label, inventory.duplicates)
             )
 
-    prev_empty = _empty_roots(prev, prev_scope)
+    # 前回までに、有ると分かっているもの。前回見えなかったものも、最後に見えた値で含める
+    known = {key: m.item for key, m in prev.missing.items()}
+    known.update(prev.items)
+    previous = Inventory(known, prev.meta)
+
+    prev_empty = _empty_roots(previous, prev_scope)
     curr_empty = _empty_roots(curr, curr_scope)
 
-    for key, old in prev.items.items():
+    for key, old in known.items():
         new = curr.items.get(key)
         if new is None:
             if not curr_scope.contains(old.path):
                 result.out_of_scope += 1
-            elif _absence_is_certain(key, curr, curr_empty):
+                continue
+            before = None if key in prev.items else prev.missing[key]
+            folder = _absent_from(key, curr, curr_empty)
+            if folder is None:
+                # 今回は確かめられなかった。これまでの状態のまま、次の実行へ渡す
+                result.missing[key] = before or Missing(old, schema.MISSING_UNCHECKED, "")
+                result.pending += 1
+            elif (before is not None and before.state == schema.MISSING_CANDIDATE
+                  and path_key(before.missing_in) == folder):
                 result.changes.append(_change(schema.DELETE, schema.REASON_GONE, old, None, now))
             else:
-                result.pending += 1
+                # 初めて無かった。または、前回とは別のフォルダの中に無かった（前回はフォルダごと
+                # 見えておらず、今回はフォルダだけ見えた、など）。次の実行で、もう一度確かめる
+                where = curr.items[folder].path if folder else ""
+                result.missing[key] = Missing(old, schema.MISSING_CANDIDATE, where)
         elif old.item_type != new.item_type:
             reason = schema.REASON_TYPE_CHANGED
             result.changes.append(_change(schema.DELETE, reason, old, None, now))
@@ -266,11 +324,11 @@ def compare(prev: Inventory, curr: Inventory, now: str) -> DiffResult:
             result.changes.append(_change(schema.UPDATE, reason, old, new, now))
 
     for key, new in curr.items.items():
-        if key in prev.items:
+        if key in known:
             continue
         if not prev_scope.contains(new.path):
             result.out_of_scope += 1
-        elif _absence_is_certain(key, prev, prev_empty):
+        elif _absent_from(key, previous, prev_empty) is not None:
             result.changes.append(_change(schema.CREATE, schema.REASON_NEW, None, new, now))
         else:
             result.pending += 1
@@ -290,9 +348,32 @@ def write_changes(path: str, result: DiffResult, csv_safe: bool = True) -> None:
             writer.write(change)
 
 
+def write_missing(path: str, result: DiffResult, csv_safe: bool = True) -> None:
+    ordered = sorted(result.missing.values(), key=lambda m: (m.item.path.casefold(), m.item.path))
+    with open(path, "wb") as f:
+        writer = csvio.RowWriter(f, schema.MISSING_COLUMNS, csv_safe)
+        writer.write_header()
+        for entry in ordered:
+            writer.write({
+                "item_type": entry.item.item_type,
+                "relative_path": entry.item.path,
+                "size_bytes": entry.item.size,
+                "modified_at": entry.item.modified_at,
+                "box_url": entry.item.url,
+                "scan_status": entry.item.status,
+                "scanned_at": entry.item.scanned_at,
+                "missing_state": entry.state,
+                "missing_in": entry.missing_in,
+            })
+
+
 def find_latest(output_parent: str, root: str, scope: Scope) -> Optional[str]:
-    """同じ Box ルート・同じ走査条件で完走した、直近の inventory.csv を返す。"""
-    best: Optional[Tuple[str, str, str]] = None
+    """同じ Box ルート・同じ走査条件で完走した、直近の inventory.csv を返す。
+
+    --baseline 付きの実行があれば、その中から選ぶ。削除候補を持っているのはその系列だけなので、
+    間に --baseline なしの実行が挟まっても、そちらを前回にしない。
+    """
+    best: Optional[Tuple[bool, str, str, str]] = None
     try:
         names = os.listdir(output_parent)
     except FileNotFoundError:
@@ -308,16 +389,17 @@ def find_latest(output_parent: str, root: str, scope: Scope) -> Optional[str]:
             meta = Meta.from_summary(data)
             completed = bool(data["completed"])
             started = str(data["started_at"])
+            chained = bool(data.get("chain") or data.get("diff"))
         except (OSError, ValueError, KeyError, TypeError):
             continue
         if not completed:
             continue
         if os.path.normcase(meta.root) != os.path.normcase(root) or not _same_scope(meta.scope, scope):
             continue
-        candidate = (started, name, inventory_path)
+        candidate = (chained, started, name, inventory_path)
         if best is None or candidate > best:
             best = candidate
-    return best[2] if best else None
+    return best[3] if best else None
 
 
 def _same_scope(a: Scope, b: Scope) -> bool:

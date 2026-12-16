@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from box_inventory import boxdb, cli, config, csvio, scanner
+from box_inventory import boxdb, cli, config, csvio, scanner, settle
 
 from .support import PACKAGE_DIR, TempDirTest, read_inventory, run_cli
 
@@ -114,13 +114,17 @@ class CliResumeTest(TempDirTest):
         handler = mock.patch.object(cli, "_install_stop_handler",
                                     return_value=(should_stop, lambda: None))
         with handler, mock.patch("sys.stderr"):
-            return cli.main(["--root", self.root, "--out-dir", self.out, "--slow-dir-sec", "0"])
+            return cli.main(self.args())
+
+    def args(self):
+        return ["--root", self.root, "--out-dir", self.out, "--slow-dir-sec", "0",
+                "--settle-sec", "0"]
 
     def test_interrupted_run_leaves_no_finished_looking_csv(self):
         self.assertEqual(self.run_until_stopped(), 4)
         self.assertFalse(os.path.exists(os.path.join(self.out, "inventory.csv")))
         self.assertFalse(os.path.exists(os.path.join(self.out, "run_summary.json")))
-        self.assertTrue(os.path.exists(os.path.join(self.out, "inventory.csv.partial")))
+        self.assertTrue(os.path.exists(settle.pass_path(self.out, 1)))
         self.assertTrue(os.path.exists(os.path.join(self.out, "state.json")))
 
     def test_resume_completes_the_run(self):
@@ -130,12 +134,32 @@ class CliResumeTest(TempDirTest):
         rows = read_inventory(os.path.join(self.out, "inventory.csv"))
         self.assertEqual(without_scan_time(rows), without_scan_time(self.scan()))
         self.assertFalse(os.path.exists(os.path.join(self.out, "state.json")))
-        self.assertFalse(os.path.exists(os.path.join(self.out, "inventory.csv.partial")))
+        self.assertFalse(os.path.exists(settle.pass_path(self.out, 1)))
+        self.assertFalse(os.path.exists(settle.pass_path(self.out, 2)))
+
+    def test_crash_in_the_middle_of_reading_again(self):
+        real = scanner.Scanner._process
+        second_pass = []
+
+        def process(s, stack, writer):
+            if s._partial == settle.pass_path(self.out, 2):
+                second_pass.append(None)
+                if len(second_pass) == 6:
+                    raise Crash
+            return real(s, stack, writer)
+
+        with mock.patch.object(scanner.Scanner, "_process", process), mock.patch("sys.stderr"):
+            self.assertEqual(cli.main(self.args()), 5)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "inventory.csv")))
+        with mock.patch("sys.stderr"):
+            self.assertEqual(cli.main(["--resume", self.out]), 0)
+        rows = read_inventory(os.path.join(self.out, "inventory.csv"))
+        self.assertEqual(without_scan_time(rows), without_scan_time(self.scan()))
 
     def test_resume_after_the_csv_was_finalized(self):
         """inventory.csv に改名した後、サマリを書く前に落ちた場合。"""
         with mock.patch("box_inventory.summary.summarize", side_effect=Crash), mock.patch("sys.stderr"):
-            code = cli.main(["--root", self.root, "--out-dir", self.out, "--slow-dir-sec", "0"])
+            code = cli.main(self.args())
         self.assertEqual(code, 5)
         self.assertTrue(os.path.exists(os.path.join(self.out, "inventory.csv")))
         with mock.patch("sys.stderr"):
@@ -169,7 +193,7 @@ class KilledProcessTest(TempDirTest):
 
         process = subprocess.Popen(
             [sys.executable, "-B", PACKAGE_DIR, "--root", self.root, "--out-dir", out,
-             "--delay-ms", "40"],
+             "--delay-ms", "40", "--settle-sec", "0"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         try:
@@ -218,7 +242,8 @@ class CrashAfterDbEnrichmentTest(TempDirTest):
 
         with mock.patch.object(boxdb, "enrich", enrich_then_crash), mock.patch("sys.stderr"):
             code = cli.main(["--root", self.root, "--out-dir", out, "--use-box-db",
-                             "--box-data-dir", data_dir, "--slow-dir-sec", "0"])
+                             "--box-data-dir", data_dir, "--slow-dir-sec", "0",
+                             "--settle-sec", "0"])
         self.assertEqual(code, 5)
 
         with mock.patch("sys.stderr"):
@@ -226,4 +251,4 @@ class CrashAfterDbEnrichmentTest(TempDirTest):
         rows = read_inventory(os.path.join(out, "inventory.csv"))
         self.assertEqual([r["relative_path"] for r in rows], ["file%02d.txt" % i for i in range(30)])
         self.assertEqual({r["db_match"] for r in rows}, {"一致"})
-        self.assertFalse(os.path.exists(os.path.join(out, "inventory.csv.partial")))
+        self.assertFalse(os.path.exists(settle.pass_path(out, 2)))

@@ -85,20 +85,23 @@ class SafetyTest(TempDirTest):
         self.assertIn("VIOLATION: open", result.stdout)
 
     def test_full_scan_opens_no_file_in_the_box_folder(self):
-        result = self.run_watched("--root", self.root, "--out-dir", os.path.join(self.tmp, "out"))
+        result = self.run_watched("--root", self.root, "--settle-sec", "0",
+                                  "--out-dir", os.path.join(self.tmp, "out"))
         self.assertNotIn("VIOLATION", result.stdout)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_scan_with_attributes_and_diff_opens_no_file_in_the_box_folder(self):
         first = os.path.join(self.tmp, "out1")
-        self.run_watched("--root", self.root, "--out-dir", first)
-        result = self.run_watched("--root", self.root, "--out-dir", os.path.join(self.tmp, "out2"),
+        self.run_watched("--root", self.root, "--settle-sec", "0", "--out-dir", first)
+        result = self.run_watched("--root", self.root, "--settle-sec", "0",
+                                  "--out-dir", os.path.join(self.tmp, "out2"),
                                   "--use-attrs", "--baseline", os.path.join(first, "inventory.csv"))
         self.assertNotIn("VIOLATION", result.stdout)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_box_folder_is_identical_afterwards(self):
         before = self.snapshot()
-        result = self.run_watched("--root", self.root, "--out-dir", os.path.join(self.tmp, "out"))
+        result = self.run_watched("--root", self.root, "--settle-sec", "0",
+                                  "--out-dir", os.path.join(self.tmp, "out"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.snapshot(), before)

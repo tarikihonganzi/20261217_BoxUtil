@@ -60,6 +60,23 @@ CHANGES_COLUMNS = (
     ("curr_scanned_at", "今回の取得日時"),
 )
 
+# 前回までにあって、今回見つからなかったもの。次の実行が DELETE かどうかを決めるのに使う
+MISSING_COLUMNS = (
+    ("item_type", "種別"),
+    ("relative_path", "相対パス"),
+    ("size_bytes", "サイズ(バイト)"),
+    ("modified_at", "更新日時"),
+    ("box_url", "BoxのURL"),
+    ("scan_status", "取得結果"),
+    ("scanned_at", "取得日時"),
+    ("missing_state", "状態"),
+    ("missing_in", "見つからなかったフォルダ"),
+)
+
+# 見つからなかったものの状態
+MISSING_CANDIDATE = "削除候補"  # フォルダは読めたが、その中に無かった
+MISSING_UNCHECKED = "確認できず"  # フォルダを読めず、有るか無いか分からない
+
 # 種別
 FILE = "ファイル"
 FOLDER = "フォルダ"

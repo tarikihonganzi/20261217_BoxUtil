@@ -2,7 +2,7 @@
 
 最終更新: 2026-12-17
 
-- 仕様書: [docs/box-drive-inventory-spec.md](docs/box-drive-inventory-spec.md)（v0.5）
+- 仕様書: [docs/box-drive-inventory-spec.md](docs/box-drive-inventory-spec.md)（v0.6）
 - 設計: [docs/design.md](docs/design.md)
 - テスト方針: [docs/test-plan.md](docs/test-plan.md)
 - 調査レポート: [docs/box-drive-research.md](docs/box-drive-research.md)
@@ -37,6 +37,7 @@
 
 - [ ] K-30 環境チェック: `python src/box_inventory --check-env` の結果を共有する（AT-01。旧 K-04 を含む）
 - [ ] K-31 **最優先**: 小さいフォルダを走査して、ダウンロードが発生しないこと（AT-02）
+- [ ] K-37 一度も開いたことのないフォルダで、読み込み途中を拾えること。件数が落ち着くまでの時間も測る（AT-12）
 - [ ] K-33 更新日時の安定性と、変更の検出（AT-10, AT-11）
 - [ ] K-32 件数の照合、大規模フォルダ、特殊な名前、本番範囲の走査（AT-03, AT-06〜AT-08）
 - [ ] K-34 URL の抜き取り確認（AT-04）※ K-05 の決定後
@@ -70,3 +71,4 @@
 - [x] 2026-12-17 K-22 テスト: 中断・再開（強制終了からの再開を含む）
 - [x] 2026-12-17 K-23 テスト: 差分
 - [x] 2026-12-17 K-24 テスト: 規模（10 万ファイルの走査 約 2 秒、20 万行どうしの差分 約 9 秒・228MB。開発 PC のローカルディスクで測定）
+- [x] 2026-12-17 K-26 読み込み途中のフォルダへの備え: 落ち着くまで読み直す、DELETE は次の実行でも無ければ出す（FR-19, FR-22, D-14。仕様書 v0.6）
