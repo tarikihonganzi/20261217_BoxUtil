@@ -1,8 +1,9 @@
-# Box Drive フォルダ構成インベントリ出力スクリプト 仕様書（ドラフト v0.3）
+# Box Drive フォルダ構成インベントリ出力スクリプト 仕様書（ドラフト v0.4）
 
 - 作成日: 2026-12-15
 - ステータス: ドラフト（未確定事項は §14 に集約）
 - 改訂履歴:
+  - v0.4（2026-12-17）: リポジトリのフォルダ構成を決定（§12、D-12）。文書は `docs/`、コードは `src/`
   - v0.3（2026-12-15）: **差分出力（CREATE / UPDATE / DELETE）を追加**（FR-17〜FR-21、§7.6）。UPDATE は更新日時またはサイズの違い、フォルダは CREATE と DELETE のみ、名前変更・移動は DELETE + CREATE、差分は `changes.csv` に出力
   - v0.2（2026-12-15）: 確認事項の回答を反映。Python 3.8 以降で .py 配布（exe 化なし）、DB 補完はオプションで実装、CSV のヘッダーと区分値は日本語、走査は特定フォルダ中心で数万ファイル以上の規模を想定
   - v0.1（2026-12-15）: 初版
@@ -340,20 +341,40 @@ Box Drive 配下のフォルダ構成とファイルの概要を **CSV** にま�
 
 ---
 
-## 12. 実装構成案
+## 12. フォルダ構成
 
 ```
-box_inventory/
-  __main__.py        # エントリポイント（引数解析、終了コード）
-  config.py          # 既定値、Box 固有の定数（パス、URL 形式、DB のテーブル・列名）
-  env_check.py       # 環境チェック（読み取りのみ）
-  scanner.py         # 走査（os.scandir、反復、再開キュー、リトライ）
-  boxdb.py           # DB 補完（コピー、スキーマ検証、突合、URL 組み立て）
-  writers.py         # CSV / JSON 出力（utf-8-sig、数式インジェクション対策）
-  summary.py         # フォルダ集計、実行サマリ
-  differ.py          # 差分（前回との比較、changes.csv）
-tests/               # T-01〜T-11（合成ツリー、モック DB、差分）
+20261217_BoxUtil/
+├── README.md                # 使い方
+├── Kanban.md                # タスク状況の管理
+├── run.py                   # 起動用。src/ を読み込んで実行する（pip install 不要）
+├── .gitignore
+├── docs/                    # 文書
+│   ├── box-drive-inventory-spec.md   # 本書
+│   └── box-drive-research.md         # 調査レポート
+├── src/
+│   └── box_inventory/       # 本体のコード
+│       ├── __init__.py
+│       ├── __main__.py      # エントリポイント（引数解析、終了コード）
+│       ├── config.py        # 既定値、Box 固有の定数（パス、URL 形式、DB のテーブル・列名）
+│       ├── env_check.py     # 環境チェック（読み取りのみ）
+│       ├── scanner.py       # 走査（os.scandir、反復、再開キュー、リトライ）
+│       ├── boxdb.py         # DB 補完（コピー、スキーマ検証、突合、URL 組み立て）
+│       ├── writers.py       # CSV / JSON 出力（utf-8-sig、数式インジェクション対策）
+│       ├── summary.py       # フォルダ集計、実行サマリ
+│       └── differ.py        # 差分（前回との比較、changes.csv）
+├── tests/                   # T-01〜T-11（合成ツリー、モック DB、差分）
+├── scripts/                 # 本体とは別に使う補助スクリプト
+│   └── check_env.ps1        # 付録 A の環境確認コマンド
+└── output/                  # 実行結果（パスや URL を含むため Git 管理外）
 ```
+
+置き場所のルール:
+
+- ルート直下には、入口になるファイル（`README.md`、`Kanban.md`、`run.py`、設定ファイル）だけを置く。
+- 文書は `docs/`、本体のコードは `src/box_inventory/`、テストは `tests/`、補助スクリプトは `scripts/` に置く。
+- 実行 PC では、リポジトリ一式を置いて `python run.py ...` で実行する。
+- `output/` と `box_env_check.txt` はコミットしない（`.gitignore` に入れる）。
 
 ---
 
@@ -401,6 +422,7 @@ tests/               # T-01〜T-11（合成ツリー、モック DB、差分）
 | D-9 | 差分は **`changes.csv` だけ**に出力する（`inventory.csv` の列は変えない）。 |
 | D-10 | **UPDATE は、ファイルの更新日時（秒単位）またはサイズが違うとき**。判定理由を列に出す。 |
 | D-11 | フォルダは **CREATE と DELETE のみ**（UPDATE は出さない）。名前変更・移動は **DELETE + CREATE** として扱う。 |
+| D-12 | リポジトリは `docs/`・`src/`・`tests/`・`scripts/` に分ける（§12）。`output/` は Git 管理外。 |
 
 ### 14.3 主なリスク
 

@@ -2,8 +2,8 @@
 
 最終更新: 2026-12-17
 
-- 仕様書: [box-drive-inventory-spec.md](box-drive-inventory-spec.md)（現在 v0.3・ドラフト）
-- 調査レポート: [box-drive-research.md](box-drive-research.md)
+- 仕様書: [docs/box-drive-inventory-spec.md](docs/box-drive-inventory-spec.md)（現在 v0.4・ドラフト）
+- 調査レポート: [docs/box-drive-research.md](docs/box-drive-research.md)
 - リポジトリ: https://github.com/tarikihonganzi/20261217_BoxUtil
 
 ## 運用ルール
@@ -12,6 +12,7 @@
 - 着手したら「進行中」へ、終わったら日付を付けて「完了」へ移す。
 - 不明点や判断が必要なことが出たら、「確認待ち」に足して、その都度ユーザーに確認する。
 - ID（`K-xx`）は振り直さない。括弧内は仕様書の対応箇所。
+- ファイルの置き場所は、仕様書 §12「フォルダ構成」に従う（文書は `docs/`、コードは `src/`、テストは `tests/`、補助スクリプトは `scripts/`）。
 
 ---
 
@@ -19,7 +20,7 @@
 
 | ID | 内容 | これが決まらないと止まる作業 |
 |---|---|---|
-| K-01 | 仕様書 v0.3 の承認（実装を始めてよいか） | 実装全体（K-10〜） |
+| K-01 | 仕様書 v0.4 の承認（実装を始めてよいか） | 実装全体（K-10〜） |
 | K-02 | 対象フォルダ、おおよそのファイル数、直下 15,000 件超のフォルダの有無（Q2） | 実機での走査（K-32） |
 | K-03 | 実行 PC の OS は Windows か（Q5） | 実機での確認（K-30〜） |
 | K-04 | 実行 PC で付録 A のコマンドを実行し、結果を共有する: Box Drive のバージョンと新旧方式、`sync.db` の有無、Python のバージョン（Q6） | DB 補完（K-17）、状態判定（K-18） |
@@ -35,7 +36,7 @@
 
 ### 実装（K-01 の承認後）
 
-- [ ] K-10 プロジェクトの雛形（`box_inventory/`、`tests/`。`output/` と `box_env_check.txt` を `.gitignore` に追加）（§12）
+- [ ] K-10 プロジェクトの雛形（`run.py`、`src/box_inventory/`、`tests/`、`scripts/check_env.ps1`。`output/` と `box_env_check.txt` を `.gitignore` に追加）（§12）
 - [ ] K-11 引数解析、設定、終了コード（§9）
 - [ ] K-12 環境チェック `--check-env`（FR-01, FR-16）
 - [ ] K-13 走査と `inventory.csv` の出力（FR-02〜07, FR-11, FR-13, FR-14, §7.2, §7.4）
@@ -71,4 +72,5 @@
 - [x] 2026-12-15 仕様書 v0.1 作成
 - [x] 2026-12-15 仕様書 v0.2: Python 3.8 以降、DB 補完はオプション、日本語ヘッダー、特定フォルダの走査
 - [x] 2026-12-15 仕様書 v0.3: 差分出力（CREATE / UPDATE / DELETE）を追加
-- [x] 2026-12-17 Kanban.md 作成
+- [x] 2026-12-17 Kanban.md 作成、GitHub リポジトリと連携
+- [x] 2026-12-17 フォルダ構成を決定し、文書を `docs/` へ移動（仕様書 v0.4）
